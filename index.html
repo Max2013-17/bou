@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Дуэль на закате</title>
+<meta name="claude:search" content="Двухмерная стрелялка-дуэль с тремя бойцами: снайпер, автоматчик и лопатчик. Можно играть против бота или вдвоём с другом по Wi-Fi, обменявшись кодом. Прыжки по платформам на закатной арене.">
+<link href="https://fonts.googleapis.com/css2?family=Russo+One&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#161033;--panel:#2b1d52;--ink:#fff3e2;--gold:#ffd166;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font-family:'Russo One',system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+canvas{width:100%;max-width:calc((100vh - 100px)*16/9);aspect-ratio:16/9;min-height:0}
+#pad{display:flex;justify-content:space-between;width:100%;max-width:900px;padding:0 10px}
+#pad div{display:flex;gap:10px}
+button{font:inherit;color:var(--ink);background:var(--panel);border:2px solid #fff3;border-radius:12px;padding:10px 14px;cursor:pointer}
+button:focus-visible{outline:3px solid var(--gold)}
+#pad button{width:68px;height:68px;padding:0;font-size:24px;border-radius:50%;touch-action:none}
+#pad #f{background:#d6455d}
+.ov{position:fixed;inset:0;overflow:auto;background:#161033f2;display:flex;padding:calc(16px + env(safe-area-inset-top,0px)) 16px calc(16px + env(safe-area-inset-bottom,0px))}
+.box{margin:auto;width:100%;max-width:520px;display:flex;flex-direction:column;gap:10px;text-align:center}
+h1{font-size:2rem;font-weight:400;color:var(--gold)}
+#chs button{text-align:left}
+#chs small{display:block;opacity:.75;font-family:system-ui,sans-serif}
+#chs button.on{border-color:var(--gold);background:#553078}
+button.go{background:var(--gold);color:#241640}
+textarea{width:100%;height:70px;background:#0005;color:var(--ink);border:1px solid #fff4;border-radius:8px;padding:8px;font-size:16px;user-select:text;-webkit-user-select:text}
+.row{display:flex;gap:6px}
+.row button{flex:1;padding:10px 4px}
+p{font:14px system-ui,sans-serif}
+</style>
+</head>
+<body>
+<canvas id="c" width="800" height="450"></canvas>
+<div id="pad">
+<div><button id="l" aria-label="Влево">◀</button><button id="r" aria-label="Вправо">▶</button></div>
+<div><button id="j" aria-label="Прыжок">▲</button><button id="f" aria-label="Огонь">●</button></div>
+</div>
+<div class="ov" id="menu"><div class="box">
+<h1>Дуэль на закате</h1>
+<div id="chs" class="box"></div>
+<button class="go" id="bot">Играть с ботом</button>
+<button id="wifi">Играть с другом по Wi-Fi</button>
+<div id="net" class="box" hidden>
+<textarea id="code" aria-label="Код соединения" placeholder="Здесь будет твой код. Код друга вставляй сюда"></textarea>
+<div class="row"><button id="mk">Создать код</button><button id="cp">Копировать</button><button id="jn">Подключить</button></div>
+<p id="st">Один нажимает «Создать код», другой вставляет этот код и жмёт «Подключить».</p>
+</div>
+</div></div>
+<div class="ov" id="end" hidden><div class="box"><h1 id="res"></h1><button class="go" id="again">Реванш</button><button id="back">В меню</button></div></div>
+<script>
+const $=id=>document.getElementById(id),g=$('c').getContext('2d');
+const CH=[
+{n:'Снайпер',d:'Целится 1 секунду, убивает сразу',c:'#4cc9f0',cd:1},
+{n:'Автоматчик',d:'Очередь из 3 пуль, смерть с 6 попаданий',c:'#ff5d73',cd:.7},
+{n:'Лопатчик',d:'Кидает лопату вверх, убивает с 2 раз',c:'#8ac926',cd:1.2}];
+const FLOOR=390,PL=[[130,310,140],[530,310,140],[330,235,140]],K={};
+let sel=0,me,foe,shots=[],fx=[],state='menu',net=false,host=true,pc,dc,own='',shake=0,last=0,sendT=0,think=0,botDir=0;
+
+CH.forEach((c,i)=>{const b=document.createElement('button');b.innerHTML=`<span style="color:${c.c}">${c.n}</span><small>${c.d}</small>`;b.onclick=()=>pick(i);$('chs').append(b)});
+function pick(i){sel=i;[...$('chs').children].forEach((b,j)=>b.classList.toggle('on',i===j))}
+pick(0);
+
+const mk=(x,ch)=>({x,y:FLOOR,tx:x,ty:FLOOR,vy:0,ch,hp:6,cd:.5,wind:0,burst:0,bt:0,face:x<400?1:-1,hurt:0});
+function start(online,fc){net=online;const left=!net||host;
+ me=mk(left?90:710,sel);foe=mk(left?710:90,fc);shots=[];fx=[];for(const k in K)K[k]=0;
+ state='play';$('menu').hidden=$('end').hidden=true}
+
+function phys(p,dir,jump,dt){
+ p.x=Math.max(16,Math.min(784,p.x+dir*220*dt));
+ let gr=FLOOR;
+ for(const[x,y,w]of PL)if(p.x>x-12&&p.x<x+w+12&&p.y<=y+.1)gr=Math.min(gr,y);
+ if(jump&&p.y>=gr-.5)p.vy=-480;
+ p.vy+=1200*dt;p.y+=p.vy*dt;
+ if(p.vy>=0&&p.y>=gr){p.y=gr;p.vy=0}}
+
+function spawn(x,y,vx,vy,mine){const p=mine?me:foe;
+ shots.push({x,y,vx,vy,mine,ch:p.ch,a:0});
+ if(p.ch===0)shake=9;
+ if(net&&!mine){p.cd=CH[p.ch].cd;p.wind=0}}
+function emit(p,vx,vy){const x=p.x+p.face*26|0,y=p.y-30|0;spawn(x,y,vx|0,vy,p===me);if(net&&p===me)send(2,x,y,vx|0,vy)}
+function fire(p){if(p.cd>0||p.wind>0||p.burst>0||state!=='play')return;
+ if(p.ch===0){p.wind=1;if(net&&p===me)send(4)}
+ else if(p.ch===1){p.burst=3;p.bt=0;p.cd=CH[1].cd}
+ else{const o=p===me?foe:me;p.cd=CH[2].cd;emit(p,Math.max(-600,Math.min(600,(o.x-p.x-p.face*26)/1.12)),-560)}}
+function weapon(p,dt){p.cd-=dt;p.hurt-=dt;
+ if(p.wind>0){p.wind-=dt;if(p.wind<=0){p.cd=CH[0].cd;emit(p,p.face*1500,0)}}
+ if(p.burst>0){p.bt-=dt;if(p.bt<=0){p.burst--;p.bt=.08;emit(p,p.face*700,0)}}}
+
+function bot(dt){
+ think-=dt;const dx=me.x-foe.x,ad=Math.abs(dx);
+ if(think<=0){think=.25+Math.random()*.4;
+  botDir=ad>380?Math.sign(dx):ad<180?-Math.sign(dx):[-1,0,1][Math.random()*3|0];
+  if(Math.random()<.65&&(foe.ch===2||Math.abs(me.y-foe.y)<40))fire(foe)}
+ const near=shots.some(s=>s.mine&&Math.abs(s.x-foe.x)<120&&Math.abs(s.y-foe.y+28)<40);
+ const aimed=me.ch===0&&me.wind>0&&me.wind<.2;
+ const jump=((near||aimed)&&Math.random()<.07)||(me.y<foe.y-40&&Math.random()<.03)||Math.random()<.004;
+ phys(foe,botDir,jump,dt)}
+
+function burst(x,y,c){for(let i=0;i<16;i++)fx.push({x,y,vx:(Math.random()-.5)*300,vy:(Math.random()-.8)*300,l:.5,c})}
+function moveShots(dt){
+ for(let i=0;i<3;i++)for(const s of shots){if(s.dead)continue;const d=dt/3;
+  if(s.ch===2){s.vy+=1000*d;s.a+=d*14}
+  s.x+=s.vx*d;s.y+=s.vy*d;
+  if(s.x<-40||s.x>840||s.y>FLOOR){s.dead=1;continue}
+  const t=s.mine?foe:me;
+  if(Math.abs(s.x-t.x)<19&&s.y>t.y-60&&s.y<t.y){s.dead=1;burst(s.x,s.y,CH[t.ch].c);
+   // по сети каждый сам считает урон только по своему бойцу
+   if(!net||t===me){t.hp-=[6,1,3][s.ch];t.hurt=.15;shake=Math.max(shake,4);if(net)send(3,t.hp)}}}
+ shots=shots.filter(s=>!s.dead)}
+
+/* Сеть: по каналу ходят только цифры
+ 1 x y — координаты, 2 x y vx vy — выстрел, 3 hp — здоровье,
+ 4 — прицеливание, 5 боец ответить — старт */
+function send(...a){if(dc&&dc.readyState==='open')dc.send(a.join(' '))}
+function recv(s){const[t,a,b,c,d]=String(s).split(' ').map(Number);
+ if(t===5){start(true,CH[a]?a:0);if(b)send(5,sel,0);return}
+ if(!net||!foe)return;
+ if(t===1){foe.tx=a;foe.ty=b}
+ else if(t===2)spawn(a,b,c,d,false);
+ else if(t===3){foe.hp=a;foe.hurt=.15}
+ else if(t===4)foe.wind=1}
+const say=t=>$('st').textContent=t;
+function toMenu(){state='menu';$('end').hidden=true;$('menu').hidden=false}
+function peer(){if(dc)dc.onclose=null;if(pc)pc.close();dc=null;
+ pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+ pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed')say('Не соединилось. Проверьте, что оба в одном Wi-Fi, и создайте новый код.')}}
+function wire(c){dc=c;c.onopen=()=>send(5,sel,0);c.onmessage=e=>recv(e.data);
+ c.onclose=()=>{net=false;toMenu();say('Друг отключился. Создайте новый код.')}}
+async function makeCode(){await new Promise(ok=>{if(pc.iceGatheringState==='complete')return ok();setTimeout(ok,2500);pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&ok()});
+ $('code').value=own=btoa(JSON.stringify(pc.localDescription))}
+$('mk').onclick=async()=>{try{peer();host=true;wire(pc.createDataChannel('g'));say('Готовлю код…');
+ await pc.setLocalDescription(await pc.createOffer());await makeCode();
+ say('Отправь код другу. Потом вставь сюда его ответ и нажми «Подключить».')}catch(e){say('Этот браузер не дал создать соединение. Открой игру в Safari или Chrome.')}};
+$('jn').onclick=async()=>{const v=$('code').value.replace(/\s/g,'');
+ if(v===own){say('Это твой код. Вставь сюда ответ друга.');return}
+ try{const d=JSON.parse(atob(v));
+  if(d.type==='offer'){peer();host=false;pc.ondatachannel=e=>wire(e.channel);
+   await pc.setRemoteDescription(d);await pc.setLocalDescription(await pc.createAnswer());say('Готовлю ответ…');await makeCode();
+   say('Это ответ. Скопируй и отправь другу обратно.')}
+  else{await pc.setRemoteDescription(d);say('Соединяюсь…')}
+ }catch(e){say('Код не подошёл. Скопируй его целиком.')}};
+$('cp').onclick=()=>{const t=$('code');t.select();document.execCommand('copy');navigator.clipboard?.writeText(t.value).catch(()=>{});say('Код скопирован. Отправь его другу.')};
+$('code').onfocus=e=>e.target.select();
+$('bot').onclick=()=>start(false,Math.random()*3|0);
+$('wifi').onclick=()=>{if(dc&&dc.readyState==='open')send(5,sel,1);else $('net').hidden=false};
+$('again').onclick=()=>{if(net)send(5,sel,1);else start(false,foe.ch)};
+$('back').onclick=toMenu;
+
+function box(x,y,w,h,r){g.beginPath();g.roundRect?g.roundRect(x,y,w,h,r):g.rect(x,y,w,h);g.fill()}
+function circle(x,y,r){g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+function man(p,label){const col=p.hurt>0?'#fff':CH[p.ch].c;
+ g.save();g.translate(p.x,p.y);g.scale(p.face,1);
+ g.fillStyle='#120b26';g.fillRect(-10,-14,7,14);g.fillRect(3,-14,7,14);
+ g.fillStyle=col;box(-14,-40,28,28,9);
+ g.fillStyle='#ffd7b0';circle(0,-50,11);
+ g.fillStyle='#161033';circle(5,-51,2);
+ g.fillStyle=col;
+ if(p.ch===0){g.fillRect(-12,-63,22,8);g.fillRect(6,-58,11,3)}
+ else if(p.ch===1){g.beginPath();g.arc(0,-52,13,Math.PI,0);g.fill()}
+ else{g.fillRect(-9,-68,18,12);g.fillRect(-16,-58,32,4)}
+ g.translate(4,-28);
+ if(p.ch===2){if(p.cd<.5){g.rotate(-.6);g.fillStyle='#b07a46';g.fillRect(-4,-2,30,4);g.fillStyle='#cfd8e3';box(24,-8,13,16,5)}}
+ else{if(p.wind>.12)g.rotate(-1.2);g.fillStyle='#0d0a1c';g.fillRect(-4,-4,p.ch?27:38,7);g.fillRect(0,2,6,9);if(!p.ch)g.fillRect(8,-10,13,5)}
+ g.restore();
+ if(p.wind>0){g.strokeStyle='#ff3b3b';g.lineWidth=2;g.setLineDash([8,8]);g.beginPath();g.moveTo(p.x+p.face*42,p.y-30);g.lineTo(p.face>0?800:0,p.y-30);g.stroke();g.setLineDash([]);
+  g.strokeStyle='#ffd166';g.lineWidth=4;g.beginPath();g.arc(p.x,p.y-50,21,-1.57,-1.57+(1-p.wind)*6.28);g.stroke()}
+ g.fillStyle='#fff';g.textAlign='center';g.font='13px "Russo One",sans-serif';g.fillText(label,p.x,p.y-76)}
+function hud(p,x,name){g.textAlign='left';g.fillStyle='#fff';g.font='15px "Russo One",sans-serif';g.fillText(name+': '+CH[p.ch].n,x,26);
+ for(let i=0;i<6;i++){g.fillStyle=i<p.hp?CH[p.ch].c:'#fff3';box(x+i*30,34,26,12,4)}}
+function draw(dt){
+ const sky=g.createLinearGradient(0,0,0,FLOOR);sky.addColorStop(0,'#161033');sky.addColorStop(.6,'#6b2d70');sky.addColorStop(1,'#ff8a5c');
+ g.fillStyle=sky;g.fillRect(0,0,800,450);
+ g.fillStyle='#fff8';for(let i=0;i<40;i++)g.fillRect(i*197%800,i*83%170,2,2);
+ g.fillStyle='#ffd166';circle(400,370,85);
+ g.fillStyle='#3b1f56';g.beginPath();g.moveTo(0,FLOOR);[[0,300],[110,250],[220,345],[300,310],[400,375],[520,280],[620,335],[710,240],[800,310],[800,390]].forEach(([x,y])=>g.lineTo(x,y));g.fill();
+ g.save();if(shake>.3){g.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.85}
+ g.fillStyle='#1d1433';g.fillRect(0,FLOOR,800,60);g.fillStyle='#ffd166';g.fillRect(0,FLOOR,800,3);
+ for(const[x,y,w]of PL){g.fillStyle='#1d1433';box(x,y,w,14,6);g.fillStyle='#ffd166';g.fillRect(x+6,y,w-12,3)}
+ if(me){man(me,'Ты');man(foe,net?'Друг':'Бот');
+  for(const s of shots){
+   if(s.ch===2){g.save();g.translate(s.x,s.y);g.rotate(s.a);g.fillStyle='#b07a46';g.fillRect(-18,-2,28,4);g.fillStyle='#cfd8e3';box(8,-8,13,16,5);g.restore()}
+   else{g.strokeStyle=s.ch?'#ffe08a':'#8ff3ff';g.lineWidth=s.ch?4:6;g.beginPath();g.moveTo(s.x,s.y);g.lineTo(s.x-s.vx*(s.ch?.02:.05),s.y);g.stroke()}}
+  for(const f of fx){f.l-=dt;f.vy+=600*dt;f.x+=f.vx*dt;f.y+=f.vy*dt;g.fillStyle=f.c;g.fillRect(f.x-2,f.y-2,5,5)}
+  fx=fx.filter(f=>f.l>0)}
+ g.restore();
+ if(me){hud(me,16,'Ты');hud(foe,608,net?'Друг':'Бот')}}
+
+function tick(t){const dt=Math.max(0,Math.min(.033,(t-last)/1000));last=t;
+ if(state==='play'){
+  me.face=foe.x>me.x?1:-1;foe.face=-me.face;
+  phys(me,(K.r?1:0)-(K.l?1:0),K.j,dt);if(K.f)fire(me);weapon(me,dt);
+  if(net){foe.x+=(foe.tx-foe.x)*.4;foe.y+=(foe.ty-foe.y)*.4;foe.wind-=dt;foe.cd-=dt;foe.hurt-=dt;
+   sendT-=dt;if(sendT<=0){sendT=.05;send(1,me.x|0,me.y|0)}}
+  else{bot(dt);weapon(foe,dt)}
+  moveShots(dt);
+  if(me.hp<=0||foe.hp<=0){state='end';$('res').textContent=me.hp>0?'Победа!':foe.hp>0?'Тебя подстрелили':'Ничья';$('end').hidden=false}}
+ draw(dt);requestAnimationFrame(tick)}
+requestAnimationFrame(tick);
+
+for(const k of['l','r','j','f']){const b=$(k);b.onpointerdown=e=>{e.preventDefault();K[k]=1};b.onpointerup=b.onpointercancel=b.onpointerleave=()=>K[k]=0;b.oncontextmenu=e=>e.preventDefault()}
+const KEY={ArrowLeft:'l',KeyA:'l',ArrowRight:'r',KeyD:'r',ArrowUp:'j',KeyW:'j',Space:'j',KeyF:'f',Enter:'f'};
+onkeydown=e=>{if(KEY[e.code]&&state==='play'){e.preventDefault();K[KEY[e.code]]=1}};
+onkeyup=e=>{K[KEY[e.code]]=0};
+</script>
+</body>
+</html>
