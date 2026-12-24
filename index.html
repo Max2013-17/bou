@@ -50,6 +50,7 @@ p{font:14px system-ui,sans-serif}
 </div>
 </div></div>
 <div class="ov" id="end" hidden><div class="box"><h1 id="res"></h1><button class="go" id="again">Реванш</button><button id="back">В меню</button></div></div>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"></script>
 <script>
 const $=id=>document.getElementById(id),g=$('c').getContext('2d');
 const CH=[
@@ -57,10 +58,10 @@ const CH=[
 {n:'Автоматчик',d:'Очередь из 3 пуль, смерть с 6 попаданий',c:'#ff5d73',cd:.7},
 {n:'Лопатчик',d:'Кидает лопату вверх, убивает с 2 раз',c:'#8ac926',cd:1.2}];
 const FLOOR=390,PL=[[130,310,140],[530,310,140],[330,235,140]],K={};
-let sel=0,me,foe,shots=[],fx=[],state='menu',net=false,host=true,room,myId,opp,lobby,want,joining,listKey,round=1,seq=0,seen=0,sent=[],shake=0,last=0,sendT=0,think=0,botDir=0;
+let sel=0,me,foe,shots=[],fx=[],state='menu',net=false,host=true,myId,opp,lobby,want,joining,listKey,round=1,seq=0,seen=0,sent=[],shake=0,last=0,sendT=0,think=0,botDir=0;
 
 CH.forEach((c,i)=>{const b=document.createElement('button');b.innerHTML=`<span style="color:${c.c}">${c.n}</span><small>${c.d}</small>`;b.onclick=()=>pick(i);$('chs').append(b)});
-function pick(i){sel=i;if(lobby&&!opp){lobby={...lobby,c:i};put({host:lobby})}[...$('chs').children].forEach((b,j)=>b.classList.toggle('on',i===j))}
+function pick(i){sel=i;[...$('chs').children].forEach((b,j)=>b.classList.toggle('on',i===j))}
 pick(0);
 
 const mk=(x,ch)=>({x,y:FLOOR,tx:x,ty:FLOOR,vy:0,ch,hp:6,cd:.5,wind:0,burst:0,bt:0,face:x<400?1:-1,hurt:0});
@@ -111,50 +112,64 @@ function moveShots(dt){
    if(!net||t===me){t.hp-=[6,1,3][s.ch];t.hurt=.15;shake=Math.max(shake,4);if(net)sync()}}}
  shots=shots.filter(s=>!s.dead)}
 
-/* Лобби и бой идут через «присутствие»: каждый видит состояние другого */
+/* Лобби и бой идут через открытые MQTT-серверы: работает на любом хостинге */
+const P='duel-zakat-x7k2q/',SRV=['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mqtt'];
+let links=[],L={},got={},num=0,lastRx=0,annAt=0,joinAt=0,joinFrom=0,joinHash=0;
+myId=Math.random().toString(36).slice(2,10);
 const say=t=>$('st').textContent=t;
 const rnd=()=>Array.from({length:5},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random()*32|0]).join('');
 const hash=s=>{let h=5381;for(const c of s)h=(h*33^c.charCodeAt(0))>>>0;return h};
-function put(o){if(room)room.presence(o).catch(()=>{})}
-function sync(){if(net&&opp)put({s:{r:round,x:me.x|0,y:me.y|0,hp:me.hp,w:Math.max(0,Math.round(me.wind*100)/100),sh:sent}})}
+const online=()=>links.some(c=>c.connected);
+function send(to,m){const s=JSON.stringify({...m,id:myId,to,n:++num});for(const c of links)if(c.connected)c.publish(P+(to||'lobby'),s)}
+function sync(){if(net&&opp)send(opp,{t:'s',r:round,x:me.x|0,y:me.y|0,hp:me.hp,w:Math.max(0,Math.round(me.wind*100)/100),sh:sent})}
 function toMenu(){state='menu';$('end').hidden=true;$('menu').hidden=false}
-function leave(){opp=lobby=want=listKey=null;joining=net=false;$('ask').hidden=true;put({host:null,g:null,join:null,s:null});toMenu()}
-function match(id,ch){opp=id;round=1;seen=0;joining=false;start(true,CH[ch]?ch:0);sync()}
+function unhost(){if(lobby)send(null,{t:'x'});lobby=null}
+function leave(){if(opp)send(opp,{t:'bye'});unhost();opp=want=listKey=null;joining=net=false;$('ask').hidden=true;toMenu()}
+function match(id,ch){opp=id;round=1;seen=0;joining=false;lastRx=Date.now();$('ask').hidden=true;start(true,CH[ch]?ch:0);sync()}
 function apply(s){if(s.r>round){round=s.r;start(true,foe.ch)}
  if(s.r!==round)return;
  foe.tx=+s.x;foe.ty=+s.y;foe.wind=+s.w;if(s.hp<foe.hp)foe.hurt=.15;foe.hp=+s.hp;
  for(const[n,x,y,vx,vy]of s.sh||[])if(n>seen){seen=n;spawn(+x,+y,+vx,+vy,false)}}
-function lobbies(){if(!room)return;const open=room.peers().filter(p=>!p.sameTab&&p.presence.host&&!p.presence.g);
- const k=JSON.stringify(open.map(p=>[p.peer,p.presence.host.n]));if(k===listKey)return;listKey=k;
- const el=$('list');el.textContent=open.length?'':'Открытых лобби пока нет';
- for(const p of open){const n=String(p.presence.host.n).slice(0,5),b=document.createElement('button');b.textContent='🔒 Лобби '+n;
-  b.onclick=()=>{want=p.peer;joining=false;$('ask').hidden=false;$('pw').value='';$('pw').focus();say('Введи пароль от лобби '+n)};el.append(b)}}
-function onRoom(){const ps=room.peers(),find=id=>ps.find(p=>p.peer===id);myId=ps.find(p=>p.sameTab)?.peer;
- if(opp){const p=find(opp);
-  if(!p||(host?p.presence.join?.to!==myId:p.presence.g!==myId)){leave();say('Друг вышел из игры');return}
-  if(p.presence.s)apply(p.presence.s);return}
- if(lobby){const p=ps.find(p=>p.presence.join?.to===myId&&p.presence.join.h===lobby.h);
-  if(p){host=true;put({g:p.peer});match(p.peer,p.presence.join.c);return}}
- if(joining){const p=find(want);
-  if(p?.presence.g===myId){host=false;match(want,p.presence.host?.c);return}
-  if(!p?.presence.host||p.presence.g){joining=false;put({join:null});say('Лобби занято или закрыто')}}
- lobbies()}
+function recv(topic,buf){let m;try{m=JSON.parse(buf)}catch(e){return}
+ // два сервера приносят копии: берём только новое
+ if(!m||m.id===myId||!(m.n>(got[m.id]||0)))return;got[m.id]=m.n;
+ if(m.t==='l'){L[m.id]={name:String(m.name).slice(0,5),h:m.h,at:Date.now()};lobbies();return}
+ if(m.t==='x'){delete L[m.id];lobbies();return}
+ if(m.to!==myId)return;
+ if(m.t==='j'){if(lobby&&!opp&&m.h===lobby.h){host=true;unhost();match(m.id,m.c)}
+  if(opp===m.id&&host)send(m.id,{t:'ok',c:sel});return}
+ if(m.t==='ok'){if(joining&&m.id===want){host=false;match(m.id,m.c)}return}
+ if(m.id!==opp)return;lastRx=Date.now();
+ if(m.t==='s')apply(m);
+ else if(m.t==='bye'){opp=null;leave();say('Друг вышел из игры')}}
+function lobbies(){const now=Date.now(),open=Object.entries(L).filter(([,l])=>now-l.at<30000);
+ const k=JSON.stringify([online(),open.map(([id,l])=>id+l.name)]);if(k===listKey)return;listKey=k;
+ const el=$('list');el.textContent=open.length||!online()?'':'Открытых лобби пока нет';
+ for(const[id,l]of open){const b=document.createElement('button');b.textContent='🔒 Лобби '+l.name;
+  b.onclick=()=>{want=id;joining=false;$('ask').hidden=false;$('pw').value='';$('pw').focus();say('Введи пароль от лобби '+l.name)};el.append(b)}}
 $('wifi').onclick=()=>{$('net').hidden=false;$('net').scrollIntoView({behavior:'smooth'})};
-$('mk').onclick=()=>{if(!room)return;const n=rnd(),pass=rnd();host=true;want=null;joining=false;$('ask').hidden=true;
- lobby={n,h:hash(n+pass),c:sel};put({host:lobby,g:null,join:null,s:null});
- $('st').innerHTML=`Лобби <b>${n}</b><br>Пароль <b>${pass}</b><br>Скажи пароль другу и не закрывай игру`};
-$('jn').onclick=()=>{const h=room?.peers().find(p=>p.peer===want)?.presence.host;
- if(!h){say('Это лобби уже закрыто');return}
- if(hash(h.n+$('pw').value.trim().toUpperCase())!==h.h){say('Неверный пароль');return}
- lobby=null;joining=true;say('Вхожу…');put({host:null,g:null,join:{to:want,h:h.h,c:sel}})};
+$('mk').onclick=()=>{if(!online()){say('Ещё подключаюсь к серверу…');return}
+ const n=rnd(),pass=rnd();want=null;joining=false;$('ask').hidden=true;lobby={n,h:hash(n+pass)};annAt=0;
+ $('st').innerHTML=`Лобби <b>${n}</b><br>Пароль <b>${pass}</b><br>Отправь пароль другу и вернись в игру`};
+$('jn').onclick=()=>{const l=L[want];
+ if(!l){say('Это лобби уже закрыто');return}
+ if(hash(l.name+$('pw').value.trim().toUpperCase())!==l.h){say('Неверный пароль');return}
+ unhost();joining=true;joinHash=l.h;joinFrom=Date.now();joinAt=0;say('Вхожу…')};
 $('bot').onclick=()=>{leave();start(false,Math.random()*3|0)};
 $('again').onclick=()=>{if(net){round++;start(true,foe.ch);sync()}else start(false,foe.ch)};
-$('back').onclick=()=>{leave();if(room){say('Выбери лобби или создай своё');lobbies()}};
-(async()=>{try{room=await window.claude?.use('room')}catch(e){}
- const no=()=>{$('mk').hidden=true;$('list').textContent='';say('Лобби тут недоступны. Войди в Claude и попроси автора пригласить тебя через «Поделиться».')};
- if(!room){no();return}
- say('Выбери лобби или создай своё');
- room.onPeers(onRoom,()=>{const playing=net;room=null;if(playing)leave();no()})})();
+$('back').onclick=()=>{leave();say('Выбери лобби или создай своё')};
+onpagehide=()=>leave();
+setInterval(()=>{const now=Date.now();
+ if(opp){sync();if(now-lastRx>15000){leave();say('Связь с другом пропала')}return}
+ if(lobby&&now-annAt>1200){annAt=now;send(null,{t:'l',name:lobby.n,h:lobby.h})}
+ if(joining){if(now-joinFrom>30000){joining=false;say('Лобби не отвечает. Пусть друг откроет игру')}
+  else if(now-joinAt>700){joinAt=now;send(want,{t:'j',h:joinHash,c:sel})}}
+ lobbies()},50);
+if(!window.mqtt)say('Не загрузился сетевой модуль. Проверь интернет и обнови страницу');
+else{links=SRV.map((url,i)=>{const c=mqtt.connect(url,{clientId:'dz'+myId+i,connectTimeout:8000,reconnectPeriod:2000});
+  c.on('connect',()=>{c.subscribe([P+'lobby',P+myId]);if(!lobby&&!joining&&!opp)say('Выбери лобби или создай своё')});
+  c.on('message',recv);c.on('error',()=>{});return c});
+ setTimeout(()=>{if(!online())say('Нет связи с сервером лобби. Попробуй другую сеть и обнови страницу')},10000)}
 
 function box(x,y,w,h,r){g.beginPath();g.roundRect?g.roundRect(x,y,w,h,r):g.rect(x,y,w,h);g.fill()}
 function circle(x,y,r){g.beginPath();g.arc(x,y,r,0,7);g.fill()}
@@ -200,7 +215,7 @@ function tick(t){const dt=Math.max(0,Math.min(.033,(t-last)/1000));last=t;
   me.face=foe.x>me.x?1:-1;foe.face=-me.face;
   phys(me,(K.r?1:0)-(K.l?1:0),K.j,dt);if(K.f)fire(me);weapon(me,dt);
   if(net){foe.x+=(foe.tx-foe.x)*.4;foe.y+=(foe.ty-foe.y)*.4;foe.wind-=dt;foe.cd-=dt;foe.hurt-=dt;
-   sendT-=dt;if(sendT<=0){sendT=.05;sync()}}
+   }
   else{bot(dt);weapon(foe,dt)}
   moveShots(dt);
   if(me.hp<=0||foe.hp<=0){state='end';$('res').textContent=me.hp>0?'Победа!':foe.hp>0?'Тебя подстрелили':'Ничья';$('end').hidden=false}}
